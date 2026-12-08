@@ -9,7 +9,12 @@
 @media (prefers-color-scheme:dark){:root{--bg:#161614;--fg:#eeeee8;--mut:#9a9a92;--card:#201f1d;--bd:#3a3935;--ac:#f07a47}}
 *{box-sizing:border-box}
 body{margin:0 auto;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,sans-serif;max-width:720px;padding:16px;padding-bottom:calc(16px + env(safe-area-inset-bottom))}
-h1{font-size:1.25rem;margin:0 0 12px}
+h1{font-size:1.25rem;margin:0}
+.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+.top button{width:auto;padding:4px 12px}
+h3{font-size:1rem;margin:12px 0 4px}
+details{margin-top:8px}summary{cursor:pointer}
+.tip{padding:4px 0}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin-bottom:12px}
 input,select,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px 10px;width:100%}
 .row{display:flex;gap:8px;margin:8px 0}
@@ -26,18 +31,19 @@ progress{width:100%;margin-top:8px}
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/pose.js" crossorigin="anonymous"></script>
 </head>
 <body>
-<h1>Climb Analysis</h1>
+<div class="top"><h1 data-i="title"></h1><button id="lang"></button></div>
 <div class="card">
   <input type="file" id="f" accept="video/*">
   <div id="wrap" hidden style="margin-top:8px"><video id="v" muted playsinline controls preload="auto"></video><canvas id="c"></canvas></div>
-  <div class="row"><input id="r" placeholder="Route"><input id="g" placeholder="Grade"></div>
-  <div class="row"><select id="q"><option value="15">Faster (15 fps)</option><option value="30">More accurate (30 fps)</option></select></div>
-  <button class="p" id="go" disabled>Analyze</button>
+  <div class="row"><input id="r" data-ph="routePh"><input id="g" data-ph="gradePh"></div>
+  <div class="row"><select id="q"><option value="15" data-i="q15"></option><option value="30" data-i="q30"></option></select></div>
+  <button class="p" id="go" disabled data-i="go"></button>
   <progress id="pg" max="1" value="0" hidden></progress>
-  <p class="m" id="msg">Pick a climbing video. Everything runs on your device; nothing is uploaded.</p>
+  <p class="m" id="msg"></p>
 </div>
 <div class="card" id="res" hidden></div>
-<div class="card"><b>History</b><div id="hist"></div></div>
+<div class="card"><b data-i="history"></b><div id="hist"></div></div>
+<details class="card"><summary data-i="helpTitle"></summary><div id="help"></div></details>
 
 <script>
 const $=id=>document.getElementById(id);
@@ -47,6 +53,63 @@ const STATIC=0.5;                         // torso lengths / s
 const IDX=[11,12,13,14,15,16,23,24,25,26,27,28];
 const [LS,RS,LE,RE,LW,RW,LH,RH,LK,RK,LA,RA]=IDX.map((_,i)=>i);
 const BONES=[[LS,RS],[LS,LE],[LE,LW],[RS,RE],[RE,RW],[LS,LH],[RS,RH],[LH,RH],[LH,LK],[LK,LA],[RH,RK],[RK,RA]];
+
+// ---- language ----
+const L={
+en:{title:'Climb Analysis',hint:'Pick a climbing video. Everything runs on your device; nothing is uploaded.',
+ routePh:'Route',gradePh:'Grade (e.g. V3)',q15:'Faster (15 fps)',q30:'More accurate (30 fps)',go:'Analyze',
+ history:'History',noHist:'No sessions yet.',ready:d=>`Video ${d} s. Ready.`,badVideo:'This browser could not read that video.',
+ analyzing:p=>`Analyzing… ${p}%`,noClimber:'No climber found in the video.',done:'Done. Press play to see the skeleton overlay.',
+ error:e=>`Error: ${e}`,seekTimeout:s=>`Video seek timed out at ${s} s. Try the faster setting or a shorter clip.`,
+ result:'Result',window:'Climb window',handFoot:'Hand / foot moves',sPerHand:'Seconds per hand move',stat:'Static ratio',
+ reach:'Max reach (torso lengths)',elbow:'Mean elbow angle',path:'Center-of-mass path',pathUnit:n=>`${n} torso lengths`,
+ handsUnit:'hand moves',staticWord:'static',
+ compare:'Compared with your earlier attempts on this route',noRoute:'Enter a route name to compare attempts on the same route.',
+ first:'This is the first attempt recorded for this route.',
+ rankHands:(r,n,x)=>`Hand moves: ${x}, rank ${r} of ${n} (fewer is better)`,rankTime:(r,n,x)=>`Climb time: ${x} s, rank ${r} of ${n} (shorter is better)`,
+ rankNote:'Only meaningful when the camera position is similar.',
+ hintsTitle:'Hints',hintsNote:'Rough rules based on the numbers, not a coach’s judgment.',none:'Nothing stands out from these numbers. Compare with your next attempt.',
+ hElbow:a=>`Your arms were bent most of the time (average ${a}°). Try hanging on straight arms between moves to save forearm and shoulder energy.`,
+ hStatic:p=>`About ${p}% of the time had no hand or foot moving. Read the sequence before leaving the ground, and make rest stops deliberate.`,
+ hPace:s=>`Slow pace between hand moves (${s} s each). Practice committing to a move once your feet are set.`,
+ hFeet:'Many more foot moves than hand moves. Look at the footholds before moving and place each foot once.',
+ helpTitle:'What do these values mean?',
+ help:[['Climb window','The part of the video detected as actual climbing. Close-ups and lying on the mat are skipped.'],
+  ['Hand / foot moves','How many times a hand or foot settled on a spot and then moved to a different one. A rough count of placements.'],
+  ['Seconds per hand move','Climb time divided by hand moves. Lower means a faster pace.'],
+  ['Static ratio','Share of time when no hand or foot was moving. High means long pauses: resting, reading the route, or hesitating.'],
+  ['Max reach','Farthest a wrist got from its shoulder, in torso lengths. Roughly 1.2 to 1.3 is a fully straight arm; much higher is usually tracking noise or a fall.'],
+  ['Mean elbow angle','Average elbow bend. 180° is straight; lower means more bent arms, which is more tiring.'],
+  ['Center-of-mass path','Total distance the body center travelled, in torso lengths. Higher means more body movement on the same route.']]},
+zh:{title:'攀岩分析',hint:'选择攀岩视频。所有分析都在你的设备上运行，不会上传。',
+ routePh:'路线名称',gradePh:'难度（如 V3）',q15:'更快（15 帧/秒）',q30:'更准确（30 帧/秒）',go:'开始分析',
+ history:'历史记录',noHist:'暂无记录',ready:d=>`视频时长 ${d} 秒，可以开始分析。`,badVideo:'此浏览器无法读取该视频。',
+ analyzing:p=>`分析中… ${p}%`,noClimber:'视频中未检测到攀岩者。',done:'分析完成。点击播放可查看骨架叠加画面。',
+ error:e=>`出错：${e}`,seekTimeout:s=>`视频在 ${s} 秒处跳转超时。请尝试“更快”选项或较短的视频。`,
+ result:'分析结果',window:'攀岩片段',handFoot:'手 / 脚移动次数',sPerHand:'每次手部移动用时（秒）',stat:'静止占比',
+ reach:'最大伸展（躯干长度）',elbow:'平均肘角',path:'重心移动距离',pathUnit:n=>`${n} 个躯干长度`,
+ handsUnit:'次手部移动',staticWord:'静止',
+ compare:'与你在这条路线上的历史记录对比',noRoute:'填写路线名称后，可以和同一路线的历史记录对比。',
+ first:'这是这条路线的第一次记录。',
+ rankHands:(r,n,x)=>`手部移动 ${x} 次：第 ${r} 名 / 共 ${n} 次（越少越好）`,rankTime:(r,n,x)=>`攀爬用时 ${x} 秒：第 ${r} 名 / 共 ${n} 次（越短越好）`,
+ rankNote:'仅在拍摄机位相近时对比才有意义。',
+ hintsTitle:'改进提示',hintsNote:'以上是根据数值得出的粗略规则，不是专业教练的判断。',none:'从这些数值看没有明显问题。可以和下一次尝试对比。',
+ hElbow:a=>`你的手臂大部分时间是弯曲的（平均 ${a}°）。试着在移动之间用直臂悬挂，以节省前臂和肩部的力量。`,
+ hStatic:p=>`大约 ${p}% 的时间手脚都没有移动。离地前先看清动作顺序，休息要有意识地安排。`,
+ hPace:s=>`手部移动之间的节奏较慢（每次 ${s} 秒）。脚站稳后，试着更果断地出手。`,
+ hFeet:'脚部移动比手部移动多很多。移动前先看好脚点，每只脚尽量一次踩准。',
+ helpTitle:'这些数值是什么意思？',
+ help:[['攀岩片段','视频中被判定为真正在攀爬的部分，近距离特写和躺在垫子上的片段会被跳过。'],
+  ['手 / 脚移动次数','手或脚在一个点停住后，再移动到另一个点的次数，是对换点次数的粗略统计。'],
+  ['每次手部移动用时','攀爬时间除以手部移动次数。数值越小，节奏越快。'],
+  ['静止占比','手脚都没有移动的时间占比。数值高代表停顿多：休息、看线路或犹豫。'],
+  ['最大伸展','手腕离开肩膀的最远距离，以躯干长度为单位。约 1.2 到 1.3 表示手臂完全伸直；高很多通常是识别噪声或掉落。'],
+  ['平均肘角','手肘弯曲的平均角度。180° 为伸直；越小代表手臂越弯，也越费力。'],
+  ['重心移动距离','身体重心走过的总距离，以躯干长度为单位。在同一条路线上，数值越大代表身体移动越多。']]}};
+let lang=(()=>{try{const s=localStorage.getItem('lang');if(s)return s}catch(e){}return /^zh/i.test(navigator.language)?'zh':'en'})();
+const t=(k,...a)=>{const s=L[lang][k];return typeof s==='function'?s(...a):s};
+let MSG=['hint',[]];
+const setMsg=(k,...a)=>{MSG=[k,a];$('msg').textContent=t(k,...a)};
 
 const nrm=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 const mid=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2];
@@ -104,7 +167,7 @@ let last=null;pose.onResults(r=>{last=r.poseLandmarks||null});
 
 const seek=t=>new Promise((res,rej)=>{
   if(Math.abs(v.currentTime-t)<1e-3)return res();
-  const to=setTimeout(()=>rej(new Error('Video seek timed out at '+t.toFixed(1)+' s. Try the faster setting or a shorter clip.')),20000);
+  const to=setTimeout(()=>rej({key:'seekTimeout',args:[t.toFixed(1)]}),20000);
   v.addEventListener('seeked',()=>{clearTimeout(to);res()},{once:true});v.currentTime=t});
 const ready=()=>v.readyState>=2?0:new Promise(r=>{v.addEventListener('loadeddata',r,{once:true});setTimeout(r,5000)});
 
@@ -114,7 +177,7 @@ async function extract(){
     await seek((i+.5)/FPS);await ready();last=null;await pose.send({image:v});
     const row=last?IDX.map(k=>[last[k].x*W,last[k].y*H]):(prev||IDX.map(()=>[NaN,NaN]));
     prev=row;raw.push(row);$('pg').value=i/n;
-    if(i%10==0)$('msg').textContent=`Analyzing… ${Math.round(100*i/n)}%`}
+    if(i%10==0)setMsg('analyzing',Math.round(100*i/n))}
   return{raw,side:Math.max(W,H)}}
 
 // ---- overlay playback ----
@@ -134,26 +197,59 @@ function draw(){
 draw();
 
 // ---- UI ----
-const rows=(el,list)=>{el.replaceChildren();for(const[k,val]of list){const d=document.createElement('div');d.className='kv';
-  const a=document.createElement('span'),b=document.createElement('span');a.textContent=k;b.textContent=val;d.append(a,b);el.append(d)}};
-const fmt=(m,w)=>[['Climb window',`${w[0].toFixed(1)} – ${w[1].toFixed(1)} s`],['Hand / foot moves',`${m.hands} / ${m.feet}`],
-  ['Seconds per hand move',m.sPerHand.toFixed(1)],['Static ratio',Math.round(m.staticRatio*100)+'%'],
-  ['Max reach (torso lengths)',`L ${m.reachL.toFixed(2)}  R ${m.reachR.toFixed(2)}`],
-  ['Mean elbow angle',`L ${Math.round(m.elbowL)}°  R ${Math.round(m.elbowR)}°`],['Center-of-mass path',m.path.toFixed(1)+' torso lengths']];
-
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const kv=(k,val)=>{const d=el('div',null,'kv');d.append(el('span',k),el('span',val));return d};
 let hist=[];try{hist=JSON.parse(localStorage.getItem('climbs')||'[]')}catch(e){}
-function showHist(){const h=$('hist');h.replaceChildren();
-  if(!hist.length){h.className='m';h.textContent='No sessions yet.';return}
-  h.className='';for(const s of hist){const d=document.createElement('div');d.className='kv';
-    const a=document.createElement('span'),b=document.createElement('span');
-    a.textContent=`${new Date(s.d).toLocaleDateString()}  ${s.route||'Untitled'} ${s.grade||''}`;
-    b.textContent=`${s.m.hands} hand moves · static ${Math.round(s.m.staticRatio*100)}%`;d.append(a,b);h.append(d)}}
-showHist();
+let LAST=null;
+const same=(a,b)=>a&&b&&a.trim().toLowerCase()===b.trim().toLowerCase();
+
+function hints(m){
+  const h=[],elb=(m.elbowL+m.elbowR)/2;
+  if(elb<105)h.push(t('hElbow',Math.round(elb)));
+  if(m.staticRatio>.35)h.push(t('hStatic',Math.round(m.staticRatio*100)));
+  if(m.hands>=2&&m.sPerHand>3)h.push(t('hPace',m.sPerHand.toFixed(1)));
+  if(m.hands>=2&&m.feet>1.8*m.hands)h.push(t('hFeet'));
+  return h.length?h:[t('none')]}
+
+function renderResult(){
+  const r=$('res');if(!LAST){r.hidden=true;return}
+  const{m,w,prev,route}=LAST;r.hidden=false;r.replaceChildren(el('h3',t('result')));
+  r.append(kv(t('window'),`${w[0].toFixed(1)} – ${w[1].toFixed(1)} s`),kv(t('handFoot'),`${m.hands} / ${m.feet}`),
+    kv(t('sPerHand'),m.sPerHand.toFixed(1)),kv(t('stat'),Math.round(m.staticRatio*100)+'%'),
+    kv(t('reach'),`L ${m.reachL.toFixed(2)}  R ${m.reachR.toFixed(2)}`),
+    kv(t('elbow'),`L ${Math.round(m.elbowL)}°  R ${Math.round(m.elbowR)}°`),kv(t('path'),t('pathUnit',m.path.toFixed(1))));
+  r.append(el('h3',t('compare')));
+  if(!route)r.append(el('div',t('noRoute'),'m'));
+  else if(!prev.length)r.append(el('div',t('first'),'m'));
+  else{const n=prev.length+1,rk=f=>1+prev.filter(f).length;
+    r.append(el('div',t('rankHands',rk(s=>s.m.hands<m.hands),n,m.hands),'tip'),
+      el('div',t('rankTime',rk(s=>s.m.dur<m.dur),n,m.dur.toFixed(1)),'tip'),el('div',t('rankNote'),'m'))}
+  r.append(el('h3',t('hintsTitle')));
+  for(const x of hints(m))r.append(el('div',x,'tip'));
+  r.append(el('div',t('hintsNote'),'m'))}
+
+function showHist(){
+  const h=$('hist');h.replaceChildren();
+  if(!hist.length){h.className='m';h.textContent=t('noHist');return}
+  h.className='';
+  for(const s of hist)h.append(kv(`${new Date(s.d).toLocaleDateString(lang==='zh'?'zh-CN':undefined)}  ${s.route||'—'} ${s.grade||''}`,
+    `${s.m.hands} ${t('handsUnit')} · ${t('staticWord')} ${Math.round(s.m.staticRatio*100)}%`))}
+
+function applyLang(){
+  document.documentElement.lang=lang==='zh'?'zh-CN':'en';document.title=t('title');
+  document.querySelectorAll('[data-i]').forEach(e=>e.textContent=t(e.dataset.i));
+  document.querySelectorAll('[data-ph]').forEach(e=>e.placeholder=t(e.dataset.ph));
+  $('lang').textContent=lang==='zh'?'EN':'中文';
+  $('msg').textContent=t(MSG[0],...MSG[1]);
+  const hp=$('help');hp.replaceChildren();
+  L[lang].help.forEach(([k,d])=>{hp.append(el('h3',k),el('div',d,'m'))});
+  renderResult();showHist()}
+$('lang').onclick=()=>{lang=lang==='zh'?'en':'zh';try{localStorage.setItem('lang',lang)}catch(e){}applyLang()};
 
 $('f').onchange=e=>{const file=e.target.files[0];if(!file)return;
-  SM=null;$('res').hidden=true;v.src=URL.createObjectURL(file);$('wrap').hidden=false;
-  v.onloadedmetadata=()=>{$('go').disabled=false;$('msg').textContent=`Video ${v.duration.toFixed(1)} s. Ready.`};
-  v.onerror=()=>{$('msg').textContent='This browser could not read that video.'}};
+  SM=null;LAST=null;renderResult();v.src=URL.createObjectURL(file);$('wrap').hidden=false;
+  v.onloadedmetadata=()=>{$('go').disabled=false;setMsg('ready',v.duration.toFixed(1))};
+  v.onerror=()=>setMsg('badVideo')};
 
 $('go').onclick=async()=>{
   const warm=v.play().catch(()=>{});   // iOS only loads video data after play() inside a tap
@@ -163,16 +259,17 @@ $('go').onclick=async()=>{
     const{raw,side}=await extract();
     const[a,b]=climbWindow(raw,FPS,side);
     SM=smooth(raw,2*Math.round(FPS*.083/2)+1);WIN=[a,b];   // ~0.08 s window at any frame rate
-    
     const m=analyze(SM.slice(a,b),FPS);
-    if(!m){$('msg').textContent='No climber found in the video.';return}
-    const w=[a/FPS,b/FPS];
-    $('res').hidden=false;rows($('res'),fmt(m,w));
-    hist.unshift({d:Date.now(),route:$('r').value,grade:$('g').value,m});hist=hist.slice(0,50);
+    if(!m){setMsg('noClimber');return}
+    const route=$('r').value.trim(),grade=$('g').value;
+    LAST={m,w:[a/FPS,b/FPS],route,prev:route?hist.filter(s=>same(s.route,route)):[]};
+    renderResult();
+    hist.unshift({d:Date.now(),route,grade,m});hist=hist.slice(0,100);
     try{localStorage.setItem('climbs',JSON.stringify(hist))}catch(e){}
-    showHist();v.currentTime=w[0];$('msg').textContent='Done. Press play to see the skeleton overlay.';
-  }catch(err){$('msg').textContent='Error: '+(err.message||err)}
+    showHist();v.currentTime=LAST.w[0];setMsg('done');
+  }catch(err){err&&err.key?setMsg(err.key,...err.args):setMsg('error',(err&&err.message)||err)}
   finally{$('pg').hidden=true;$('go').disabled=false}};
+applyLang();
 </script>
 </body>
 </html>
