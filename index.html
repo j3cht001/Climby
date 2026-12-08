@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Climb Analysis</title>
+<style>
+:root{--bg:#fafaf7;--fg:#1d1d1b;--mut:#6b6b66;--card:#fff;--bd:#dcdcd4;--ac:#d9541e;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#161614;--fg:#eeeee8;--mut:#9a9a92;--card:#201f1d;--bd:#3a3935;--ac:#f07a47}}
+*{box-sizing:border-box}
+body{margin:0 auto;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,sans-serif;max-width:720px;padding:16px;padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+h1{font-size:1.25rem;margin:0 0 12px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin-bottom:12px}
+input,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px 10px;width:100%}
+.row{display:flex;gap:8px;margin:8px 0}
+button.p{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600;padding:12px}
+button:disabled{opacity:.5}
+#wrap{position:relative;margin-bottom:8px}
+video{width:100%;max-height:60vh;display:block;border-radius:8px;background:#000}
+canvas{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+progress{width:100%;margin-top:8px}
+.kv{display:flex;justify-content:space-between;border-bottom:1px solid var(--bd);padding:4px 0}
+.kv span:last-child,.m{color:var(--mut)}
+.m{font-size:.85rem}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/pose.js" crossorigin="anonymous"></script>
+</head>
+<body>
+<h1>Climb Analysis</h1>
+<div class="card">
+  <input type="file" id="f" accept="video/*">
+  <div id="wrap" hidden style="margin-top:8px"><video id="v" muted playsinline controls></video><canvas id="c"></canvas></div>
+  <div class="row"><input id="r" placeholder="Route"><input id="g" placeholder="Grade"></div>
+  <button class="p" id="go" disabled>Analyze</button>
+  <progress id="pg" max="1" value="0" hidden></progress>
+  <p class="m" id="msg">Pick a climbing video. Everything runs on your device; nothing is uploaded.</p>
+</div>
+<div class="card" id="res" hidden></div>
+<div class="card"><b>History</b><div id="hist"></div></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const v=$('v'),cv=$('c'),ctx=cv.getContext('2d');
+const FPS=+new URLSearchParams(location.search).get('fps')||30;
+const STATIC=0.5;                         // torso lengths / s
+const IDX=[11,12,13,14,15,16,23,24,25,26,27,28];
+const [LS,RS,LE,RE,LW,RW,LH,RH,LK,RK,LA,RA]=IDX.map((_,i)=>i);
+const BONES=[[LS,RS],[LS,LE],[LE,LW],[RS,RE],[RE,RW],[LS,LH],[RS,RH],[LH,RH],[LH,LK],[LK,LA],[RH,RK],[RK,RA]];
+
+const nrm=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+const mid=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2];
+const med=a=>{a=a.filter(x=>!isNaN(x)).sort((x,y)=>x-y);return a.length?(a.length%2?a[a.length>>1]:(a[a.length/2-1]+a[a.length/2])/2):1};
+const mean=a=>{a=a.filter(x=>!isNaN(x));return a.length?a.reduce((s,x)=>s+x,0)/a.length:0};
+const angle=(a,b,c)=>{const p=[a[0]-b[0],a[1]-b[1]],q=[c[0]-b[0],c[1]-b[1]];
+  const k=(p[0]*q[0]+p[1]*q[1])/(Math.hypot(...p)*Math.hypot(...q)+1e-9);return Math.acos(Math.max(-1,Math.min(1,k)))*180/Math.PI};
+
+function smooth(F,k=5){const n=F.length,h=k>>1;
+  return F.map((_,t)=>F[0].map((_,j)=>{let x=0,y=0;
+    for(let d=-h;d<=h;d++){const p=F[Math.min(Math.max(t+d,0),n-1)][j];x+=p[0];y+=p[1]}return[x/k,y/k]}))}
+
+// Longest run of frames that look like climbing: not a close-up, not lying down.
+function climbWindow(F,fps,side){
+  const ok=F.map(r=>{const s=mid(r[LS],r[RS]),h=mid(r[LH],r[RH]);
+    const tilt=Math.atan2(Math.abs(s[0]-h[0]),Math.abs(s[1]-h[1])+1e-9)*180/Math.PI;
+    return nrm(s,h)/side<0.3&&tilt<70});
+  const gap=Math.floor(.5*fps);let best=[0,F.length],bl=0,i=0;
+  while(i<ok.length){
+    if(ok[i]){let j=i;while(j<ok.length&&ok.slice(j,j+gap+1).includes(true))j++;
+      if(j-i>bl){bl=j-i;best=[i,j]}i=j}else i++}
+  return best}
+
+// Times a limb settles, then settles somewhere else.
+function relocations(p,fps,torso,thr=1,minS=.2,minD=.4){
+  const n=p.length;if(n<2)return 0;
+  const still=p.map((q,t)=>t==0||nrm(q,p[t-1])*fps/torso<thr);
+  const spots=[];let i=0;
+  while(i<n){let j=i;while(j<n&&still[j]===still[i])j++;
+    if(still[i]&&(j-i)/fps>=minS){const s=p.slice(i,j);spots.push([med(s.map(q=>q[0])),med(s.map(q=>q[1]))])}i=j}
+  let c=0;for(let k=1;k<spots.length;k++)if(nrm(spots[k],spots[k-1])/torso>=minD)c++;return c}
+
+function analyze(sm,fps){
+  const n=sm.length;if(n<10)return null;
+  const col=j=>sm.map(r=>r[j]);
+  const sh=sm.map(r=>mid(r[LS],r[RS])),hp=sm.map(r=>mid(r[LH],r[RH]));
+  const torso=Math.max(med(sh.map((s,t)=>nrm(s,hp[t]))),1e-6);
+  const com=sh.map((s,t)=>mid(s,hp[t]));
+  const [lw,rw,la,ra]=[LW,RW,LA,RA].map(col);
+  let moving=0;
+  for(let t=1;t<n;t++)if([lw,rw,la,ra].some(p=>nrm(p[t],p[t-1])*fps/torso>STATIC))moving++;
+  const hands=relocations(lw,fps,torso)+relocations(rw,fps,torso);
+  const feet=relocations(la,fps,torso)+relocations(ra,fps,torso);
+  const reach=p=>Math.max(0,...p.map((q,t)=>nrm(q,sh[t])/torso).filter(x=>!isNaN(x)));
+  const elbow=(a,b,c)=>mean(sm.map(r=>angle(r[a],r[b],r[c])));
+  let path=0;for(let t=1;t<n;t++){const d=nrm(com[t],com[t-1]);if(!isNaN(d))path+=d}
+  const dur=n/fps;
+  return{dur,staticRatio:1-moving/n,hands,feet,sPerHand:dur/Math.max(hands,1),
+    path:path/torso,reachL:reach(lw),reachR:reach(rw),elbowL:elbow(LS,LE,LW),elbowR:elbow(RS,RE,RW)}}
+
+// ---- pose extraction: step through the video frame by frame ----
+const pose=new Pose({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/${f}`});
+pose.setOptions({modelComplexity:1,smoothLandmarks:true,enableSegmentation:false,minDetectionConfidence:.5,minTrackingConfidence:.5});
+let last=null;pose.onResults(r=>{last=r.poseLandmarks||null});
+
+const seek=t=>new Promise((res,rej)=>{
+  const to=setTimeout(()=>rej(new Error('Video seek timed out')),8000);
+  v.addEventListener('seeked',()=>{clearTimeout(to);res()},{once:true});v.currentTime=t});
+
+async function extract(){
+  const W=v.videoWidth,H=v.videoHeight,n=Math.floor(v.duration*FPS),raw=[];let prev=null;
+  for(let i=0;i<n;i++){
+    await seek((i+.5)/FPS);last=null;await pose.send({image:v});
+    const row=last?IDX.map(k=>[last[k].x*W,last[k].y*H]):(prev||IDX.map(()=>[NaN,NaN]));
+    prev=row;raw.push(row);$('pg').value=i/n;
+    if(i%10==0)$('msg').textContent=`Analyzing… ${Math.round(100*i/n)}%`}
+  return{raw,side:Math.max(W,H)}}
+
+// ---- overlay playback ----
+let SM=null,WIN=[0,0];
+function draw(){
+  requestAnimationFrame(draw);
+  if(!SM)return;
+  const W=v.videoWidth;if(cv.width!==W){cv.width=W;cv.height=v.videoHeight}
+  ctx.clearRect(0,0,cv.width,cv.height);
+  const i=Math.min(SM.length-1,Math.max(0,Math.floor(v.currentTime*FPS)));
+  const f=SM[i],lw=Math.max(3,W/180);
+  ctx.lineWidth=lw;ctx.strokeStyle='#50ff78';
+  for(const[a,b]of BONES){ctx.beginPath();ctx.moveTo(...f[a]);ctx.lineTo(...f[b]);ctx.stroke()}
+  ctx.strokeStyle='#ffa000';ctx.beginPath();
+  for(let t=WIN[0];t<=Math.min(i,WIN[1]-1);t++){const c=mid(mid(SM[t][LS],SM[t][RS]),mid(SM[t][LH],SM[t][RH]));t==WIN[0]?ctx.moveTo(...c):ctx.lineTo(...c)}
+  ctx.stroke()}
+draw();
+
+// ---- UI ----
+const rows=(el,list)=>{el.replaceChildren();for(const[k,val]of list){const d=document.createElement('div');d.className='kv';
+  const a=document.createElement('span'),b=document.createElement('span');a.textContent=k;b.textContent=val;d.append(a,b);el.append(d)}};
+const fmt=(m,w)=>[['Climb window',`${w[0].toFixed(1)} – ${w[1].toFixed(1)} s`],['Hand / foot moves',`${m.hands} / ${m.feet}`],
+  ['Seconds per hand move',m.sPerHand.toFixed(1)],['Static ratio',Math.round(m.staticRatio*100)+'%'],
+  ['Max reach (torso lengths)',`L ${m.reachL.toFixed(2)}  R ${m.reachR.toFixed(2)}`],
+  ['Mean elbow angle',`L ${Math.round(m.elbowL)}°  R ${Math.round(m.elbowR)}°`],['Center-of-mass path',m.path.toFixed(1)+' torso lengths']];
+
+let hist=[];try{hist=JSON.parse(localStorage.getItem('climbs')||'[]')}catch(e){}
+function showHist(){const h=$('hist');h.replaceChildren();
+  if(!hist.length){h.className='m';h.textContent='No sessions yet.';return}
+  h.className='';for(const s of hist){const d=document.createElement('div');d.className='kv';
+    const a=document.createElement('span'),b=document.createElement('span');
+    a.textContent=`${new Date(s.d).toLocaleDateString()}  ${s.route||'Untitled'} ${s.grade||''}`;
+    b.textContent=`${s.m.hands} hand moves · static ${Math.round(s.m.staticRatio*100)}%`;d.append(a,b);h.append(d)}}
+showHist();
+
+$('f').onchange=e=>{const file=e.target.files[0];if(!file)return;
+  SM=null;$('res').hidden=true;v.src=URL.createObjectURL(file);$('wrap').hidden=false;
+  v.onloadedmetadata=()=>{$('go').disabled=false;$('msg').textContent=`Video ${v.duration.toFixed(1)} s. Ready.`};
+  v.onerror=()=>{$('msg').textContent='This browser could not read that video.'}};
+
+$('go').onclick=async()=>{
+  $('go').disabled=true;$('pg').hidden=false;$('pg').value=0;v.pause();
+  try{
+    const{raw,side}=await extract();
+    const[a,b]=climbWindow(raw,FPS,side);
+    SM=smooth(raw,2*Math.round(FPS*.083/2)+1);WIN=[a,b];   // ~0.08 s window at any frame rate
+    
+    const m=analyze(SM.slice(a,b),FPS);
+    if(!m){$('msg').textContent='No climber found in the video.';return}
+    const w=[a/FPS,b/FPS];
+    $('res').hidden=false;rows($('res'),fmt(m,w));
+    hist.unshift({d:Date.now(),route:$('r').value,grade:$('g').value,m});hist=hist.slice(0,50);
+    try{localStorage.setItem('climbs',JSON.stringify(hist))}catch(e){}
+    showHist();v.currentTime=w[0];$('msg').textContent='Done. Press play to see the skeleton overlay.';
+  }catch(err){$('msg').textContent='Error: '+(err.message||err)}
+  finally{$('pg').hidden=true;$('go').disabled=false}};
+</script>
+</body>
+</html>
