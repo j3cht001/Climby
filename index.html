@@ -11,7 +11,7 @@
 body{margin:0 auto;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,sans-serif;max-width:720px;padding:16px;padding-bottom:calc(16px + env(safe-area-inset-bottom))}
 h1{font-size:1.25rem;margin:0 0 12px}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin-bottom:12px}
-input,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px 10px;width:100%}
+input,select,button{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px 10px;width:100%}
 .row{display:flex;gap:8px;margin:8px 0}
 button.p{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600;padding:12px}
 button:disabled{opacity:.5}
@@ -29,8 +29,9 @@ progress{width:100%;margin-top:8px}
 <h1>Climb Analysis</h1>
 <div class="card">
   <input type="file" id="f" accept="video/*">
-  <div id="wrap" hidden style="margin-top:8px"><video id="v" muted playsinline controls></video><canvas id="c"></canvas></div>
+  <div id="wrap" hidden style="margin-top:8px"><video id="v" muted playsinline controls preload="auto"></video><canvas id="c"></canvas></div>
   <div class="row"><input id="r" placeholder="Route"><input id="g" placeholder="Grade"></div>
+  <div class="row"><select id="q"><option value="15">Faster (15 fps)</option><option value="30">More accurate (30 fps)</option></select></div>
   <button class="p" id="go" disabled>Analyze</button>
   <progress id="pg" max="1" value="0" hidden></progress>
   <p class="m" id="msg">Pick a climbing video. Everything runs on your device; nothing is uploaded.</p>
@@ -41,7 +42,7 @@ progress{width:100%;margin-top:8px}
 <script>
 const $=id=>document.getElementById(id);
 const v=$('v'),cv=$('c'),ctx=cv.getContext('2d');
-const FPS=+new URLSearchParams(location.search).get('fps')||30;
+let FPS=30;
 const STATIC=0.5;                         // torso lengths / s
 const IDX=[11,12,13,14,15,16,23,24,25,26,27,28];
 const [LS,RS,LE,RE,LW,RW,LH,RH,LK,RK,LA,RA]=IDX.map((_,i)=>i);
@@ -102,13 +103,15 @@ pose.setOptions({modelComplexity:1,smoothLandmarks:true,enableSegmentation:false
 let last=null;pose.onResults(r=>{last=r.poseLandmarks||null});
 
 const seek=t=>new Promise((res,rej)=>{
-  const to=setTimeout(()=>rej(new Error('Video seek timed out')),8000);
+  if(Math.abs(v.currentTime-t)<1e-3)return res();
+  const to=setTimeout(()=>rej(new Error('Video seek timed out at '+t.toFixed(1)+' s. Try the faster setting or a shorter clip.')),20000);
   v.addEventListener('seeked',()=>{clearTimeout(to);res()},{once:true});v.currentTime=t});
+const ready=()=>v.readyState>=2?0:new Promise(r=>{v.addEventListener('loadeddata',r,{once:true});setTimeout(r,5000)});
 
 async function extract(){
   const W=v.videoWidth,H=v.videoHeight,n=Math.floor(v.duration*FPS),raw=[];let prev=null;
   for(let i=0;i<n;i++){
-    await seek((i+.5)/FPS);last=null;await pose.send({image:v});
+    await seek((i+.5)/FPS);await ready();last=null;await pose.send({image:v});
     const row=last?IDX.map(k=>[last[k].x*W,last[k].y*H]):(prev||IDX.map(()=>[NaN,NaN]));
     prev=row;raw.push(row);$('pg').value=i/n;
     if(i%10==0)$('msg').textContent=`Analyzing… ${Math.round(100*i/n)}%`}
@@ -153,8 +156,10 @@ $('f').onchange=e=>{const file=e.target.files[0];if(!file)return;
   v.onerror=()=>{$('msg').textContent='This browser could not read that video.'}};
 
 $('go').onclick=async()=>{
-  $('go').disabled=true;$('pg').hidden=false;$('pg').value=0;v.pause();
+  const warm=v.play().catch(()=>{});   // iOS only loads video data after play() inside a tap
+  FPS=+$('q').value;$('go').disabled=true;$('pg').hidden=false;$('pg').value=0;
   try{
+    await warm;v.pause();await ready();
     const{raw,side}=await extract();
     const[a,b]=climbWindow(raw,FPS,side);
     SM=smooth(raw,2*Math.round(FPS*.083/2)+1);WIN=[a,b];   // ~0.08 s window at any frame rate
